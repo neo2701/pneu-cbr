@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Basis Kasus — CBR Pneumonia</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="navbar" id="navbar"></header>
+
+  <main class="wrap page">
+    <div class="page-header">
+      <div>
+        <h1>Basis Kasus (Case Base)</h1>
+        <p class="page-desc">
+          Seluruh kasus pneumonia (tanpa X-Ray). Kasus baru yang disimpan dari halaman Revise (<strong>Retain</strong>) otomatis muncul di baris paling atas dengan sorotan hijau.
+        </p>
+      </div>
+      <span class="tag tag-neg num" id="casesTotalTag" style="font-size:0.86rem;padding:6px 12px;">- Kasus</span>
+    </div>
+
+    <div class="toolbar">
+      <input type="text" id="searchInput" class="search-input" placeholder="Cari PatientID (misal NEW atau PNEU)..." />
+      <select id="diagFilter" class="search-input" style="width:190px;">
+        <option value="ALL">Semua Diagnosis</option>
+        <option value="Yes">Yes (Sakit Paru)</option>
+        <option value="No">No (Sehat)</option>
+      </select>
+    </div>
+
+    <section class="panel" style="padding: 0; overflow: hidden;">
+      <div class="table-wrap" style="border: none; border-radius: 0; max-height: 620px; overflow-y: auto;">
+        <table class="clean-table">
+          <thead>
+            <tr>
+              <th>No</th>
+              <th>PatientID</th>
+              <th>Gender</th>
+              <th>Age</th>
+              <th>Cough</th>
+              <th>Fever</th>
+              <th>Sesak</th>
+              <th>Nyeri Dada</th>
+              <th>Fatigue</th>
+              <th>Confusion</th>
+              <th>O2 Sat</th>
+              <th>Crackles</th>
+              <th>Sputum</th>
+              <th>Temp</th>
+              <th>Diagnosis</th>
+            </tr>
+          </thead>
+          <tbody id="caseBaseTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/common.js"></script>
+  <script src="/static/cases.js"></script>
+</body>
+</html>
+
