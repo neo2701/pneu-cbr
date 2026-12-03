@@ -1,268 +1,457 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, Loader2, Search, X } from 'lucide-react';
-import { api } from '../lib/api';
-import { exportCasesToCsv } from '../lib/clinical';
+import { useEffect, useMemo, useState } from 'react';
+import { fetchCases } from '../api/client';
 import type { CaseRecord } from '../types/cbr';
-import { DiagnosisBadge } from '../components/DiagnosisBadge';
 
-export const CasesPage: React.FC = () => {
+export function CasesPage() {
   const [cases, setCases] = useState<CaseRecord[]>([]);
-  const [total, setTotal] = useState<number>(0);
+  const [totalCases, setTotalCases] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
   const [search, setSearch] = useState('');
-  const [diagFilter, setDiagFilter] = useState<'ALL' | 'Yes' | 'No'>('ALL');
-  const [sourceFilter, setSourceFilter] = useState<'ALL' | 'NEW'>('ALL');
-  const [page, setPage] = useState(1);
-  const pageSize = 25;
+  const [diagFilter, setDiagFilter] = useState<'all' | 'Yes' | 'No'>('all');
+  const [genderFilter, setGenderFilter] = useState<'all' | 'F' | 'M'>('all');
+  const [cracklesFilter, setCracklesFilter] = useState<'all' | 'Yes' | 'No'>('all');
+
+  const [pageSize, setPageSize] = useState(25);
+  const [pageIndex, setPageIndex] = useState(0);
+
   const [selectedCase, setSelectedCase] = useState<CaseRecord | null>(null);
+  const [exportFeedback, setExportFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    api
-      .listCases(2000, 0)
-      .then((res) => {
+    async function load() {
+      try {
+        const pageLimit = 500;
+        const first = await fetchCases(pageLimit, 0);
         if (!active) return;
-        setCases(res.items);
-        setTotal(res.total);
-      })
-      .finally(() => {
+        let allItems = [...first.items];
+        let offset = first.items.length;
+        while (offset < first.total && first.items.length > 0) {
+          const next = await fetchCases(pageLimit, offset);
+          if (!active || next.items.length === 0) break;
+          allItems = allItems.concat(next.items);
+          offset += next.items.length;
+        }
+        setCases(allItems);
+        setTotalCases(first.total);
+      } catch (err) {
+        if (!active) return;
+        setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat Basis Kasus.');
+      } finally {
         if (active) setLoading(false);
-      });
+      }
+    }
+    void load();
     return () => {
       active = false;
     };
   }, []);
 
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape' && selectedCase) {
+        setSelectedCase(null);
+      }
+    }
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [selectedCase]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return cases.filter((c) => {
-      const matchQ =
+      const mQ =
         !q ||
-        String(c.PatientID).toLowerCase().includes(q) ||
-        String(c.Cough).toLowerCase().includes(q) ||
-        String(c.Sputum_color).toLowerCase().includes(q);
-      const matchDiag = diagFilter === 'ALL' || c.Diagnosis === diagFilter;
-      const matchSource = sourceFilter === 'ALL' || String(c.PatientID).startsWith('NEW');
-      return matchQ && matchDiag && matchSource;
+        c.PatientID.toLowerCase().includes(q) ||
+        c.Cough.toLowerCase().includes(q) ||
+        c.Sputum_color.toLowerCase().includes(q);
+      const mD = diagFilter === 'all' || c.Diagnosis === diagFilter;
+      const mG = genderFilter === 'all' || c.Gender === genderFilter;
+      const mC = cracklesFilter === 'all' || c.Crackles === cracklesFilter;
+      return mQ && mD && mG && mC;
     });
-  }, [cases, search, diagFilter, sourceFilter]);
+  }, [cases, search, diagFilter, genderFilter, cracklesFilter]);
 
   useEffect(() => {
-    setPage(1);
-  }, [search, diagFilter, sourceFilter]);
+    setPageIndex(0);
+  }, [search, diagFilter, genderFilter, cracklesFilter, pageSize]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const paginated = filtered.slice((page - 1) * pageSize, page * pageSize);
+  const safePageIndex = Math.min(pageIndex, totalPages - 1);
+  const startIdx = safePageIndex * pageSize;
+  const pageItems = filtered.slice(startIdx, startIdx + pageSize);
+
+  function handleExportCsv() {
+    const headers = [
+      'PatientID',
+      'Gender',
+      'Age',
+      'Cough',
+      'Fever',
+      'Shortness_of_breath',
+      'Chest_pain',
+      'Fatigue',
+      'Confusion',
+      'Oxygen_saturation',
+      'Crackles',
+      'Sputum_color',
+      'Temperature',
+      'Diagnosis',
+    ];
+    const escapeCsvCell = (val: unknown): string => {
+      let s = String(val ?? '');
+      if (/^[=+\-@\t\r]/.test(s)) {
+        s = `'${s}`;
+      }
+      return `"${s.replace(/"/g, '""')}"`;
+    };
+    const rows = filtered.map((c) =>
+      headers.map((h) => escapeCsvCell(c[h as keyof CaseRecord])).join(','),
+    );
+    const csv = [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `pneucbr-case-base-${filtered.length}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setExportFeedback(`${filtered.length} Baris Diekspor`);
+    setTimeout(() => setExportFeedback(null), 2200);
+  }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">Basis Kasus (Case Base)</h1>
-            <span className="tabular-nums rounded-full bg-teal-50 px-2.5 py-0.5 text-xs font-semibold text-teal-800 ring-1 ring-inset ring-teal-700/15">
-              {total} Kasus
-            </span>
+    <>
+      <main
+        id="main-content"
+        className="flex-1 p-gutter-md lg:p-gutter-lg max-w-7xl w-full mx-auto flex flex-col gap-gutter-lg"
+      >
+        <section className="flex flex-col md:flex-row md:items-end justify-between gap-gutter-md">
+          <div>
+            <h1 className="font-headline text-headline-lg text-light-on-surface">
+              Arsip Basis Kasus (Case Base)
+            </h1>
+            <p className="font-body text-body-md text-light-on-surface-variant mt-1">
+              Diurutkan dari kasus terbaru (<span className="font-mono">NEWxxxx</span> di paling
+              atas) hingga rekaman historis awal.
+            </p>
           </div>
-          <p className="mt-1 text-sm text-slate-600">
-            Kasus terbaru hasil <strong>Retain</strong> (<code className="rounded bg-slate-100 px-1 py-0.5 text-xs">NEW*</code>) ditampilkan paling atas. Klik baris untuk inspeksi lengkap.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => exportCasesToCsv(filtered)}
-          disabled={filtered.length === 0}
-          className="btn-tactile inline-flex cursor-pointer items-center gap-1.5 self-start rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 disabled:opacity-50"
-        >
-          <Download className="h-3.5 w-3.5" />
-          <span>Export CSV ({filtered.length})</span>
-        </button>
-      </div>
-
-      {/* Filters */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="relative flex-1 max-w-sm">
-          <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari PatientID, batuk, dahak..."
-            className="w-full rounded-lg border border-slate-200 bg-white py-2 pr-3 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:ring-2 focus:ring-teal-600/15 focus:outline-none"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={diagFilter}
-            onChange={(e) => setDiagFilter(e.target.value as 'ALL' | 'Yes' | 'No')}
-            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-teal-600 focus:outline-none"
-          >
-            <option value="ALL">Semua Diagnosis</option>
-            <option value="Yes">Yes (Sakit Paru)</option>
-            <option value="No">No (Sehat)</option>
-          </select>
-
           <button
             type="button"
-            onClick={() => setSourceFilter((s) => (s === 'ALL' ? 'NEW' : 'ALL'))}
-            className={[
-              'btn-tactile cursor-pointer rounded-lg px-3 py-2 text-xs font-medium',
-              sourceFilter === 'NEW'
-                ? 'bg-teal-700 text-white'
-                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50',
-            ].join(' ')}
+            onClick={handleExportCsv}
+            className="inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-2 rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-md hover:bg-light-surface-container-low focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary self-start"
           >
-            Hanya Kasus Retained (NEW)
+            <span
+              className={`material-symbols-outlined text-body-lg ${
+                exportFeedback ? 'text-success' : ''
+              }`}
+              aria-hidden="true"
+            >
+              {exportFeedback ? 'check' : 'download'}
+            </span>
+            <span>{exportFeedback ?? 'Ekspor CSV Tersaring'}</span>
+          </button>
+        </section>
+
+        {errorMsg && (
+          <div
+            role="alert"
+            className="rounded-lg bg-light-error-container text-light-on-error-container border border-light-error/30 p-gutter-md font-body text-body-md"
+          >
+            {errorMsg}
+          </div>
+        )}
+
+        {/* Search & Multi-Filter Toolbar */}
+        <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-gutter-sm">
+          <div className="relative">
+            <span
+              className="material-symbols-outlined absolute left-3 top-2.5 text-light-outline text-body-lg pointer-events-none"
+              aria-hidden="true"
+            >
+              search
+            </span>
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Cari PatientID / gejala..."
+              aria-label="Cari PatientID atau gejala"
+              className="w-full rounded border border-light-outline-variant bg-light-surface-container-lowest pl-10 pr-3 py-2 font-body text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+            />
+          </div>
+          <select
+            value={diagFilter}
+            onChange={(e) => setDiagFilter(e.target.value as 'all' | 'Yes' | 'No')}
+            aria-label="Filter Diagnosis"
+            className="rounded border border-light-outline-variant bg-light-surface-container-lowest px-3 py-2 font-body text-body-md text-light-on-surface focus:border-light-primary"
+          >
+            <option value="all">Semua Diagnosis</option>
+            <option value="Yes">Sakit Paru (Yes)</option>
+            <option value="No">Tidak Sakit (No)</option>
+          </select>
+          <select
+            value={genderFilter}
+            onChange={(e) => setGenderFilter(e.target.value as 'all' | 'F' | 'M')}
+            aria-label="Filter Jenis Kelamin"
+            className="rounded border border-light-outline-variant bg-light-surface-container-lowest px-3 py-2 font-body text-body-md text-light-on-surface focus:border-light-primary"
+          >
+            <option value="all">Semua Jenis Kelamin</option>
+            <option value="F">Perempuan (F)</option>
+            <option value="M">Laki-laki (M)</option>
+          </select>
+          <select
+            value={cracklesFilter}
+            onChange={(e) => setCracklesFilter(e.target.value as 'all' | 'Yes' | 'No')}
+            aria-label="Filter Crackles"
+            className="rounded border border-light-outline-variant bg-light-surface-container-lowest px-3 py-2 font-body text-body-md text-light-on-surface focus:border-light-primary"
+          >
+            <option value="all">Semua Status Ronki</option>
+            <option value="Yes">Ada Ronki (Yes)</option>
+            <option value="No">Tanpa Ronki (No)</option>
+          </select>
+        </section>
+
+        {/* Cases Table */}
+        <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg overflow-hidden">
+          {loading ? (
+            <div className="p-gutter-xl text-center font-body text-body-md text-light-on-surface-variant">
+              Memuat arsip Case Base...
+            </div>
+          ) : pageItems.length === 0 ? (
+            <div className="p-gutter-xl text-center flex flex-col items-center gap-gutter-sm">
+              <span
+                className="material-symbols-outlined text-headline-lg text-light-outline"
+                aria-hidden="true"
+              >
+                search_off
+              </span>
+              <p className="font-headline text-headline-sm text-light-on-surface">
+                Tidak ada kasus yang cocok
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setDiagFilter('all');
+                  setGenderFilter('all');
+                  setCracklesFilter('all');
+                }}
+                className="mt-1 px-4 py-2 rounded bg-light-surface-container-low border border-light-outline-variant font-label text-label-md text-light-on-surface hover:bg-light-surface-container"
+              >
+                Reset Filter
+              </button>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-light-surface-container-low border-b border-light-outline-variant">
+                  <tr>
+                    <th
+                      scope="col"
+                      className="px-gutter-md py-3 font-label text-label-sm text-light-on-surface-variant"
+                    >
+                      PatientID
+                    </th>
+                    <th
+                      scope="col"
+                      className="px-gutter-md py-3 font-label text-label-sm text-light-on-surface-variant"
+                    >
+                      Demografi
+                    </th>
+                    <th
+                      scope="col"
+                      className="px-gutter-md py-3 font-label text-label-sm text-light-on-surface-variant"
+                    >
+                      SpO₂ &amp; Suhu
+                    </th>
+                    <th
+                      scope="col"
+                      className="px-gutter-md py-3 font-label text-label-sm text-light-on-surface-variant"
+                    >
+                      Gejala Kunci
+                    </th>
+                    <th
+                      scope="col"
+                      className="px-gutter-md py-3 font-label text-label-sm text-light-on-surface-variant"
+                    >
+                      Diagnosis
+                    </th>
+                    <th
+                      scope="col"
+                      className="px-gutter-md py-3 font-label text-label-sm text-light-on-surface-variant text-right"
+                    >
+                      Detail
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant">
+                  {pageItems.map((c) => {
+                    const isNew = c.PatientID.startsWith('NEW');
+                    return (
+                      <tr
+                        key={c.PatientID}
+                        className="hover:bg-light-surface-container-low transition-colors duration-state-change"
+                      >
+                        <td className="px-gutter-md py-3 font-mono text-mono-md text-light-primary font-semibold">
+                          {c.PatientID}
+                          {isNew && (
+                            <span className="ml-1 px-1.5 py-0.5 rounded bg-warning-container text-on-warning-container font-label text-label-sm">
+                              BARU
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-gutter-md py-3 font-body text-body-md text-light-on-surface">
+                          {c.Gender === 'F' ? 'Perempuan' : 'Laki-laki'}, {c.Age} th
+                        </td>
+                        <td className="px-gutter-md py-3 font-mono text-mono-sm text-light-on-surface tabular-nums">
+                          SpO₂ {c.Oxygen_saturation}% • {c.Temperature.toFixed(1)} °C
+                        </td>
+                        <td className="px-gutter-md py-3 font-body text-body-sm text-light-on-surface-variant">
+                          Batuk: {c.Cough}, Ronki: {c.Crackles}, Dahak: {c.Sputum_color}
+                        </td>
+                        <td className="px-gutter-md py-3">
+                          {c.Diagnosis === 'Yes' ? (
+                            <span className="px-2 py-0.5 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-sm">
+                              Sakit Paru
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">
+                              Tidak Sakit
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-gutter-md py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCase(c)}
+                            className="px-2.5 py-1 rounded bg-light-surface-container-low border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:bg-light-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
+                          >
+                            Inspeksi
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Pagination Footer */}
+          <div className="px-gutter-md py-3 bg-light-surface-container-low border-t border-light-outline-variant flex flex-wrap items-center justify-between gap-gutter-sm">
+            <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+              {filtered.length === 0
+                ? `Menampilkan 0 dari ${totalCases} kasus`
+                : `Menampilkan ${startIdx + 1}–${Math.min(startIdx + pageSize, filtered.length)} dari ${filtered.length} tersaring (${totalCases} total)`}
+            </span>
+            <div className="flex items-center gap-gutter-sm">
+              <label className="flex items-center gap-1.5 font-body text-body-sm text-light-on-surface-variant">
+                <span>Baris:</span>
+                <select
+                  value={pageSize}
+                  onChange={(e) => setPageSize(parseInt(e.target.value, 10))}
+                  className="rounded border border-light-outline-variant bg-light-surface-container-lowest px-2 py-1 font-mono text-mono-sm"
+                >
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                </select>
+              </label>
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={safePageIndex === 0}
+                  onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
+                  className="px-2.5 py-1 rounded border border-light-outline-variant bg-light-surface-container-lowest font-label text-label-sm text-light-on-surface hover:bg-light-surface-container disabled:bg-light-surface-container disabled:text-light-on-surface-variant disabled:cursor-not-allowed"
+                >
+                  Sebelumnya
+                </button>
+                <button
+                  type="button"
+                  disabled={safePageIndex >= totalPages - 1}
+                  onClick={() => setPageIndex((p) => Math.min(totalPages - 1, p + 1))}
+                  className="px-2.5 py-1 rounded border border-light-outline-variant bg-light-surface-container-lowest font-label text-label-sm text-light-on-surface hover:bg-light-surface-container disabled:bg-light-surface-container disabled:text-light-on-surface-variant disabled:cursor-not-allowed"
+                >
+                  Berikutnya
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      {/* Case Detail Slide-Over Drawer */}
+      {selectedCase && (
+        <div
+          onClick={() => setSelectedCase(null)}
+          className="fixed inset-0 z-50 bg-light-scrim/40"
+          aria-hidden="true"
+        />
+      )}
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="case-drawer-title"
+        className={`fixed inset-y-0 right-0 z-50 w-full max-w-md bg-light-surface-container-lowest border-l border-light-outline-variant shadow-xl transform transition-transform duration-220 ease-surface-enter flex flex-col overscroll-contain ${
+          selectedCase ? 'translate-x-0' : 'translate-x-full'
+        }`}
+      >
+        <div className="px-gutter-lg py-4 border-b border-light-outline-variant flex items-center justify-between">
+          <div>
+            <h2 id="case-drawer-title" className="font-headline text-headline-sm text-light-on-surface">
+              {selectedCase ? `Detail Kasus ${selectedCase.PatientID}` : 'Detail Pasien'}
+            </h2>
+            <p className="font-mono text-mono-sm text-light-on-surface-variant">
+              {selectedCase
+                ? `Diagnosis: ${
+                    selectedCase.Diagnosis === 'Yes'
+                      ? 'Sakit Paru (Pneumonia)'
+                      : 'Tidak Sakit Paru'
+                  }`
+                : ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedCase(null)}
+            aria-label="Tutup detail pasien"
+            className="w-9 h-9 rounded flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
+          >
+            <span className="material-symbols-outlined" aria-hidden="true">
+              close
+            </span>
           </button>
         </div>
-      </div>
-
-      {/* Table */}
-      <div className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-2xs">
-        {loading ? (
-          <div className="flex items-center justify-center gap-2 py-14 text-sm text-slate-500">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            <span>Memuat Basis Kasus...</span>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50/80 text-slate-600">
-                <tr>
-                  <th className="px-3 py-2.5 font-semibold">PatientID</th>
-                  <th className="px-3 py-2.5 font-semibold">Gender</th>
-                  <th className="px-3 py-2.5 font-semibold">Age</th>
-                  <th className="px-3 py-2.5 font-semibold">Cough</th>
-                  <th className="px-3 py-2.5 font-semibold">Fever</th>
-                  <th className="px-3 py-2.5 font-semibold">Sesak</th>
-                  <th className="px-3 py-2.5 font-semibold">SpO₂</th>
-                  <th className="px-3 py-2.5 font-semibold">Crackles</th>
-                  <th className="px-3 py-2.5 font-semibold">Temp</th>
-                  <th className="px-3 py-2.5 font-semibold">Diagnosis</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 tabular-nums">
-                {paginated.map((c) => {
-                  const isNew = String(c.PatientID).startsWith('NEW');
-                  return (
-                    <tr
-                      key={c.PatientID}
-                      onClick={() => setSelectedCase(c)}
-                      className={[
-                        'cursor-pointer transition-colors hover:bg-slate-50',
-                        isNew ? 'bg-teal-50/40' : '',
-                      ].join(' ')}
-                    >
-                      <td className="px-3 py-2.5 font-mono font-semibold text-slate-900">
-                        {c.PatientID}
-                        {isNew && (
-                          <span className="ml-1.5 rounded bg-teal-100 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800">
-                            BARU
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2.5">{c.Gender}</td>
-                      <td className="px-3 py-2.5">{c.Age}</td>
-                      <td className="px-3 py-2.5">{c.Cough}</td>
-                      <td className="px-3 py-2.5">{c.Fever}</td>
-                      <td className="px-3 py-2.5">{c.Shortness_of_breath}</td>
-                      <td className="px-3 py-2.5">{c.Oxygen_saturation}%</td>
-                      <td className="px-3 py-2.5">{c.Crackles}</td>
-                      <td className="px-3 py-2.5">{c.Temperature}°C</td>
-                      <td className="px-3 py-2.5">
-                        <DiagnosisBadge diagnosis={c.Diagnosis} />
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {/* Pagination */}
-        {filtered.length > pageSize && (
-          <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50/50 px-4 py-2.5 text-xs text-slate-600">
-            <span className="tabular-nums">
-              Menampilkan {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, filtered.length)} dari{' '}
-              {filtered.length} kasus
-            </span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => p - 1)}
-                className="btn-tactile cursor-pointer rounded-md border border-slate-200 bg-white p-1.5 hover:bg-slate-50 disabled:opacity-40"
+        <div className="flex-1 overflow-y-auto p-gutter-lg flex flex-col gap-gutter-sm">
+          {selectedCase &&
+            [
+              ['Jenis Kelamin', selectedCase.Gender === 'F' ? 'Perempuan (F)' : 'Laki-laki (M)'],
+              ['Usia (Tahun)', `${selectedCase.Age} tahun`],
+              ['Saturasi Oksigen (%)', `${selectedCase.Oxygen_saturation}%`],
+              ['Suhu Tubuh (°C)', `${selectedCase.Temperature.toFixed(1)} °C`],
+              ['Batuk', selectedCase.Cough],
+              ['Demam', selectedCase.Fever],
+              ['Sesak Napas', selectedCase.Shortness_of_breath],
+              ['Nyeri Dada', selectedCase.Chest_pain],
+              ['Kelelahan', selectedCase.Fatigue],
+              ['Linglung / Disorientasi', selectedCase.Confusion],
+              ['Suara Napas Ronki', selectedCase.Crackles],
+              ['Warna Dahak', selectedCase.Sputum_color],
+            ].map(([k, v]) => (
+              <div
+                key={k}
+                className="flex items-center justify-between py-2 border-b border-light-outline-variant"
               >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </button>
-              <span className="px-2 font-medium tabular-nums">
-                {page} / {totalPages}
-              </span>
-              <button
-                type="button"
-                disabled={page >= totalPages}
-                onClick={() => setPage((p) => p + 1)}
-                className="btn-tactile cursor-pointer rounded-md border border-slate-200 bg-white p-1.5 hover:bg-slate-50 disabled:opacity-40"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Case Detail Modal (centered, starts from scale 0.96 + opacity 0) */}
-      {selectedCase && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div
-            className="dialog-backdrop fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]"
-            onClick={() => setSelectedCase(null)}
-          />
-          <div className="dialog-panel relative z-10 w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2.5">
-                <h2 className="font-mono text-base font-bold text-slate-900">{selectedCase.PatientID}</h2>
-                <DiagnosisBadge diagnosis={selectedCase.Diagnosis} verbose />
+                <span className="font-label text-label-md text-light-on-surface-variant">{k}</span>
+                <span className="font-mono text-mono-md text-light-on-surface tabular-nums">{v}</span>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedCase(null)}
-                className="btn-tactile cursor-pointer rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <dl className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
-              {(
-                [
-                  ['Gender', selectedCase.Gender],
-                  ['Usia', `${selectedCase.Age} Tahun`],
-                  ['SpO₂', `${selectedCase.Oxygen_saturation}%`],
-                  ['Suhu Tubuh', `${selectedCase.Temperature} °C`],
-                  ['Batuk', selectedCase.Cough],
-                  ['Demam', selectedCase.Fever],
-                  ['Sesak Napas', selectedCase.Shortness_of_breath],
-                  ['Nyeri Dada', selectedCase.Chest_pain],
-                  ['Kelelahan', selectedCase.Fatigue],
-                  ['Disorientasi', selectedCase.Confusion],
-                  ['Ronki (Crackles)', selectedCase.Crackles],
-                  ['Warna Dahak', selectedCase.Sputum_color],
-                ] as const
-              ).map(([label, val]) => (
-                <div key={label} className="rounded-lg bg-slate-50 px-3 py-2">
-                  <dt className="text-slate-500">{label}</dt>
-                  <dd className="mt-0.5 font-semibold text-slate-900 tabular-nums">{val}</dd>
-                </div>
-              ))}
-            </dl>
-          </div>
+            ))}
         </div>
-      )}
-    </div>
+      </div>
+    </>
   );
-};
+}
 

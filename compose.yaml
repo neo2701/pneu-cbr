@@ -1,0 +1,22 @@
+services:
+  pneucbr:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: pneucbr-app
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      PNEUCBR_ADMIN_USER: ${PNEUCBR_ADMIN_USER:-admin}
+      PNEUCBR_ADMIN_PASSWORD: ${PNEUCBR_ADMIN_PASSWORD:-CBRAdmin26}
+      PNEUCBR_SECRET_KEY: ${PNEUCBR_SECRET_KEY:-}
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+

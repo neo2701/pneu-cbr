@@ -58,9 +58,11 @@ NUMERIC_FEATURES = {"Age", "Oxygen_saturation", "Temperature"}
 def load_excel_cases(excel_path: Path = EXCEL_PATH) -> list[dict[str, Any]]:
     """Load clean pneumonia cases (excluding Xray & WBC_count) from Excel."""
     wb = openpyxl.load_workbook(excel_path, data_only=True, read_only=True)
-    ws = wb["cleaning data"]
-    rows = list(ws.iter_rows(values_only=True))
-    wb.close()
+    try:
+        ws = wb["cleaning data"]
+        rows = list(ws.iter_rows(values_only=True))
+    finally:
+        wb.close()
 
     headers = list(rows[0][:14])
     cases: list[dict[str, Any]] = []

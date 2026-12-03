@@ -1,60 +1,46 @@
-import { useCallback, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { api } from './lib/api';
-import type { MetaResponse, ReviseItem } from './types/cbr';
-import { Layout } from './components/Layout';
-import { OverviewPage } from './pages/OverviewPage';
-import { DiagnosisPage } from './pages/DiagnosisPage';
-import { RevisePage } from './pages/RevisePage';
+import { AppLayout } from './components/AppLayout';
+import { AppProvider, useAppContext } from './context/AppContext';
 import { CasesPage } from './pages/CasesPage';
+import { DiagnosisPage } from './pages/DiagnosisPage';
+import { LoginPage } from './pages/LoginPage';
+import { OverviewPage } from './pages/OverviewPage';
+import { RevisePage } from './pages/RevisePage';
 
-export function App() {
-  const [meta, setMeta] = useState<MetaResponse | null>(null);
-  const [reviseItems, setReviseItems] = useState<ReviseItem[]>([]);
-  const [loading, setLoading] = useState(true);
+function AuthenticatedApp() {
+  const { user, authLoading } = useAppContext();
 
-  const refreshGlobal = useCallback(async () => {
-    try {
-      const [metaRes, revRes] = await Promise.all([api.getMeta(), api.listRevise()]);
-      setMeta(metaRes);
-      setReviseItems(revRes.items);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-light-surface flex items-center justify-center font-body text-body-md text-light-on-surface-variant">
+        Memeriksa sesi klinis...
+      </div>
+    );
+  }
 
-  useEffect(() => {
-    void refreshGlobal();
-  }, [refreshGlobal]);
-
-  const pendingRevise = reviseItems.filter((x) => x.status !== 'Retained').length;
+  if (!user) {
+    return <LoginPage />;
+  }
 
   return (
-    <BrowserRouter>
+    <AppLayout>
       <Routes>
-        <Route
-          element={
-            <Layout
-              totalCases={meta?.total_cases ?? null}
-              pendingRevise={meta ? pendingRevise : null}
-            />
-          }
-        >
-          <Route
-            path="/"
-            element={<OverviewPage meta={meta} reviseItems={reviseItems} loading={loading} />}
-          />
-          <Route path="/diagnosis" element={<DiagnosisPage onDataChanged={refreshGlobal} />} />
-          <Route
-            path="/revise"
-            element={
-              <RevisePage items={reviseItems} loading={loading} onDataChanged={refreshGlobal} />
-            }
-          />
-          <Route path="/cases" element={<CasesPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Route>
+        <Route path="/" element={<OverviewPage />} />
+        <Route path="/diagnosis" element={<DiagnosisPage />} />
+        <Route path="/revise" element={<RevisePage />} />
+        <Route path="/cases" element={<CasesPage />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+    </AppLayout>
+  );
+}
+
+export function App() {
+  return (
+    <BrowserRouter>
+      <AppProvider>
+        <AuthenticatedApp />
+      </AppProvider>
     </BrowserRouter>
   );
 }

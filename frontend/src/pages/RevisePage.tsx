@@ -1,475 +1,589 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, ClipboardList, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react';
-import { toast } from 'sonner';
-import { api } from '../lib/api';
-import type { ReviseItem, ReviseUpdate } from '../types/cbr';
-import { DiagnosisBadge, StatusBadge } from '../components/DiagnosisBadge';
-import { SegmentedControl } from '../components/SegmentedControl';
+import {
+  deleteReviseCase,
+  fetchReviseCases,
+  retainReviseCase,
+  updateReviseCase,
+} from '../api/client';
+import { useAppContext } from '../context/AppContext';
+import type { RetainResponse, ReviseItem, YesNo } from '../types/cbr';
 
-interface RevisePageProps {
-  items: ReviseItem[];
-  loading: boolean;
-  onDataChanged: () => Promise<void>;
-}
+export function RevisePage() {
+  const { refreshGlobalState } = useAppContext();
+  const [items, setItems] = useState<ReviseItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-export const RevisePage: React.FC<RevisePageProps> = ({ items, loading, onDataChanged }) => {
-  const [filter, setFilter] = useState<'ALL' | 'PENDING' | 'RETAINED'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'Revise' | 'Retained'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Edit Drawer state
   const [editingItem, setEditingItem] = useState<ReviseItem | null>(null);
-  const [editForm, setEditForm] = useState<ReviseUpdate | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [editDiagnosis, setEditDiagnosis] = useState<YesNo>('Yes');
+  const [editAge, setEditAge] = useState<number>(0);
+  const [editSpo2, setEditSpo2] = useState<number>(95);
+  const [editTemp, setEditTemp] = useState<number>(37.0);
+  const [editCrackles, setEditCrackles] = useState<YesNo>('No');
   const [savingEdit, setSavingEdit] = useState(false);
 
-  const counts = useMemo(() => {
-    const pending = items.filter((i) => i.status !== 'Retained').length;
-    return { all: items.length, pending, retained: items.length - pending };
-  }, [items]);
+  // Delete Modal state
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
-  const filtered = useMemo(() => {
-    if (filter === 'PENDING') return items.filter((i) => i.status !== 'Retained');
-    if (filter === 'RETAINED') return items.filter((i) => i.status === 'Retained');
-    return items;
-  }, [items, filter]);
+  // Retain Banner state
+  const [retainingId, setRetainingId] = useState<string | null>(null);
+  const [retainBanner, setRetainBanner] = useState<RetainResponse | null>(null);
 
-  const openEdit = (item: ReviseItem) => {
-    setEditingItem(item);
-    setEditForm({
-      Gender: item.Gender,
-      Age: item.Age,
-      Cough: item.Cough,
-      Fever: item.Fever,
-      Shortness_of_breath: item.Shortness_of_breath,
-      Chest_pain: item.Chest_pain,
-      Fatigue: item.Fatigue,
-      Confusion: item.Confusion,
-      Oxygen_saturation: item.Oxygen_saturation,
-      Crackles: item.Crackles,
-      Sputum_color: item.Sputum_color,
-      Temperature: item.Temperature,
-      Diagnosis: item.Diagnosis,
-    });
-  };
-
-  const closeEdit = () => {
-    setEditingItem(null);
-    setEditForm(null);
-  };
-
-  const handleSaveEdit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingItem || !editForm) return;
-    setSavingEdit(true);
+  const loadItems = useCallback(async () => {
     try {
-      await api.updateRevise(editingItem.id, editForm);
-      await onDataChanged();
-      toast.success('Kasus diperbarui', {
-        description: 'Perubahan atribut & diagnosis berhasil disimpan ke Tabel Revise.',
-      });
-      closeEdit();
+      const data = await fetchReviseCases();
+      setItems([...data.items].reverse());
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal memperbarui kasus');
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat antrean Revise.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadItems();
+  }, [loadItems]);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        if (editingItem) setEditingItem(null);
+        if (deletingId) setDeletingId(null);
+      }
+    }
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [editingItem, deletingId]);
+
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return items.filter((item) => {
+      const matchStatus = statusFilter === 'all' || item.status === statusFilter;
+      const matchQ =
+        !q ||
+        item.id.toLowerCase().includes(q) ||
+        (item.retained_patient_id ?? '').toLowerCase().includes(q) ||
+        item.Cough.toLowerCase().includes(q) ||
+        item.Sputum_color.toLowerCase().includes(q);
+      return matchStatus && matchQ;
+    });
+  }, [items, statusFilter, searchQuery]);
+
+  function openEditDrawer(item: ReviseItem) {
+    setEditingItem(item);
+    setEditDiagnosis(item.Diagnosis);
+    setEditAge(item.Age);
+    setEditSpo2(item.Oxygen_saturation);
+    setEditTemp(item.Temperature);
+    setEditCrackles(item.Crackles);
+  }
+
+  async function handleEditSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingItem) return;
+    setSavingEdit(true);
+    setErrorMsg(null);
+    try {
+      const payload = {
+        Gender: editingItem.Gender,
+        Age: Number.isNaN(editAge) ? editingItem.Age : editAge,
+        Cough: editingItem.Cough,
+        Fever: editingItem.Fever,
+        Shortness_of_breath: editingItem.Shortness_of_breath,
+        Chest_pain: editingItem.Chest_pain,
+        Fatigue: editingItem.Fatigue,
+        Confusion: editingItem.Confusion,
+        Oxygen_saturation: Number.isNaN(editSpo2) ? editingItem.Oxygen_saturation : editSpo2,
+        Crackles: editCrackles,
+        Sputum_color: editingItem.Sputum_color,
+        Temperature: Number.isNaN(editTemp) ? editingItem.Temperature : editTemp,
+        Diagnosis: editDiagnosis,
+      };
+      const res = await updateReviseCase(editingItem.id, payload);
+      setItems((prev) => prev.map((it) => (it.id === editingItem.id ? res.item : it)));
+      setEditingItem(null);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memperbarui kasus.');
     } finally {
       setSavingEdit(false);
     }
-  };
+  }
 
-  const handleRetain = async (id: string) => {
-    setBusyId(id);
+  async function handleConfirmDelete() {
+    if (!deletingId) return;
+    setDeleting(true);
+    setErrorMsg(null);
     try {
-      const res = await api.retainRevise(id);
-      await onDataChanged();
-      toast.success(`Retain berhasil — ${res.retained_case.PatientID}`, {
-        description: `Basis kasus kini ${res.total_cases} baris. Train Acc: ${res.train_accuracy}% · OOB Acc: ${res.oob_accuracy}%.`,
-      });
+      await deleteReviseCase(deletingId);
+      setItems((prev) => prev.filter((it) => it.id !== deletingId));
+      setDeletingId(null);
+      await refreshGlobalState();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal melakukan Retain');
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus kasus.');
     } finally {
-      setBusyId(null);
+      setDeleting(false);
     }
-  };
+  }
 
-  const handleDelete = async (id: string) => {
-    setBusyId(id);
+  async function handleRetain(id: string) {
+    setRetainingId(id);
+    setErrorMsg(null);
     try {
-      await api.deleteRevise(id);
-      await onDataChanged();
-      toast.success('Kasus dihapus dari antrean Revise');
+      const res = await retainReviseCase(id);
+      setItems((prev) => prev.map((it) => (it.id === id ? res.revise_item : it)));
+      setRetainBanner(res);
+      await refreshGlobalState();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal menghapus kasus');
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal melakukan Retain kasus.');
     } finally {
-      setBusyId(null);
+      setRetainingId(null);
     }
-  };
+  }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Revise &amp; Retain</h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Tinjau, edit, hapus, atau <strong>Simpan (Retain)</strong> kasus hasil diagnosis ke Basis Kasus untuk melatih ulang Random Forest.
-          </p>
-        </div>
-        <Link
-          to="/diagnosis"
-          className="btn-tactile inline-flex items-center gap-1.5 self-start rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800"
-        >
-          <Plus className="h-4 w-4" />
-          <span>Diagnosis Baru</span>
-        </Link>
-      </div>
-
-      {/* Filter Tabs */}
-      <div className="flex flex-wrap items-center gap-2">
-        {(
-          [
-            { key: 'ALL', label: `Semua (${counts.all})` },
-            { key: 'PENDING', label: `Menunggu Revise (${counts.pending})` },
-            { key: 'RETAINED', label: `Retained (${counts.retained})` },
-          ] as const
-        ).map((tab) => (
-          <button
-            key={tab.key}
-            type="button"
-            onClick={() => setFilter(tab.key)}
-            className={[
-              'btn-tactile cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold tabular-nums',
-              filter === tab.key
-                ? 'bg-slate-900 text-white'
-                : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50',
-            ].join(' ')}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
-
-      {/* Table */}
-      <div className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-2xs">
-        {loading && items.length === 0 ? (
-          <div className="flex items-center justify-center gap-2 py-14 text-sm text-slate-500">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            <span>Memuat data Revise...</span>
-          </div>
-        ) : filtered.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2 px-4 py-14 text-center">
-            <ClipboardList className="h-8 w-8 text-slate-300" />
-            <p className="text-sm font-medium text-slate-700">Belum ada kasus pada filter ini</p>
-            <p className="text-xs text-slate-500">
-              Lakukan diagnosis pasien baru di halaman Diagnosis untuk memulai siklus Revise &amp; Retain.
+    <>
+      <main
+        id="main-content"
+        className="flex-1 p-gutter-md lg:p-gutter-lg max-w-7xl w-full mx-auto flex flex-col gap-gutter-lg"
+      >
+        <section className="flex flex-col md:flex-row md:items-end justify-between gap-gutter-md">
+          <div>
+            <h1 className="font-headline text-headline-lg text-light-on-surface">
+              Antrean Validasi Klinis (Revise &amp; Retain)
+            </h1>
+            <p className="font-body text-body-md text-light-on-surface-variant mt-1">
+              Tinjau kasus hasil diagnosis, ubah label dokter jika perlu, lalu simpan ke Case Base
+              untuk melatih ulang Random Forest.
             </p>
-            <Link
-              to="/diagnosis"
-              className="btn-tactile mt-2 rounded-lg bg-teal-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
-            >
-              Ke Halaman Diagnosis
-            </Link>
           </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50/80 text-slate-600">
-                <tr>
-                  <th className="px-3 py-3 font-semibold">#</th>
-                  <th className="px-3 py-3 font-semibold">Pasien</th>
-                  <th className="px-3 py-3 font-semibold">Tanda Vital</th>
-                  <th className="px-3 py-3 font-semibold">Gejala Utama</th>
-                  <th className="px-3 py-3 font-semibold">Diagnosis</th>
-                  <th className="px-3 py-3 font-semibold">Keyakinan</th>
-                  <th className="px-3 py-3 font-semibold">Status</th>
-                  <th className="px-3 py-3 text-right font-semibold">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filtered.map((item, idx) => {
-                  const isRetained = item.status === 'Retained';
-                  const isBusy = busyId === item.id;
-                  return (
-                    <tr key={item.id} className="hover:bg-slate-50/70">
-                      <td className="px-3 py-3 font-mono text-slate-500 tabular-nums">{idx + 1}</td>
-                      <td className="px-3 py-3">
-                        <div className="font-semibold text-slate-900 tabular-nums">
-                          {item.Gender === 'M' ? 'Laki-laki' : 'Perempuan'}, {item.Age} th
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          Ronki: {item.Crackles} · Confusion: {item.Confusion}
-                        </div>
-                      </td>
-                      <td className="px-3 py-3 tabular-nums">
-                        <div className={item.Oxygen_saturation < 94 ? 'font-semibold text-rose-600' : 'text-slate-800'}>
-                          SpO₂ {item.Oxygen_saturation}%
-                        </div>
-                        <div className={item.Temperature >= 38 ? 'text-rose-600' : 'text-slate-500'}>
-                          Suhu {item.Temperature}°C
-                        </div>
-                      </td>
-                      <td className="px-3 py-3 text-slate-600">
-                        <div>Batuk: {item.Cough} · Demam: {item.Fever}</div>
-                        <div className="text-[11px] text-slate-500">
-                          Sesak: {item.Shortness_of_breath} · Dahak: {item.Sputum_color}
-                        </div>
-                      </td>
-                      <td className="px-3 py-3">
-                        <DiagnosisBadge diagnosis={item.Diagnosis} verbose />
-                      </td>
-                      <td className="px-3 py-3 font-semibold text-slate-800 tabular-nums">
-                        {item.confidence_pct}%
-                      </td>
-                      <td className="px-3 py-3">
-                        <StatusBadge status={item.status} patientId={item.retained_patient_id} />
-                      </td>
-                      <td className="px-3 py-3">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            disabled={isRetained || isBusy}
-                            onClick={() => openEdit(item)}
-                            className="btn-tactile inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                            <span>Edit</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isRetained || isBusy}
-                            onClick={() => handleRetain(item.id)}
-                            className="btn-tactile inline-flex cursor-pointer items-center gap-1 rounded-md bg-teal-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-40"
-                          >
-                            {isBusy ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Check className="h-3.5 w-3.5" />
-                            )}
-                            <span>Simpan</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleDelete(item.id)}
-                            aria-label="Hapus kasus"
-                            className="btn-tactile inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+        </section>
+
+        {errorMsg && (
+          <div
+            role="alert"
+            className="rounded-lg bg-light-error-container text-light-on-error-container border border-light-error/30 p-gutter-md font-body text-body-md"
+          >
+            {errorMsg}
           </div>
         )}
-      </div>
 
-      {/* Slide-over Edit Drawer */}
-      {editingItem && editForm && (
-        <div className="fixed inset-0 z-50 flex justify-end">
+        {/* Retrain Status Banner (Live) */}
+        {retainBanner && (
           <div
-            className="dialog-backdrop fixed inset-0 bg-slate-900/35 backdrop-blur-[1px]"
-            onClick={closeEdit}
-          />
-          <aside className="drawer-panel relative z-10 flex h-full w-full max-w-lg flex-col bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+            aria-live="polite"
+            className="rounded-lg bg-success-container text-on-success-container border border-success/30 p-gutter-md flex items-center justify-between gap-gutter-md"
+          >
+            <div className="flex items-center gap-gutter-sm">
+              <span className="material-symbols-outlined text-headline-sm" aria-hidden="true">
+                check_circle
+              </span>
               <div>
-                <h2 className="text-base font-semibold text-slate-900">Edit Kasus Revise</h2>
-                <p className="text-xs text-slate-500">Sesuaikan atribut klinis atau koreksi diagnosis sebelum Retain.</p>
+                <p className="font-label text-label-lg">
+                  Kasus {retainBanner.revise_item.id} berhasil di-Retain sebagai{' '}
+                  {retainBanner.retained_case.PatientID} &amp; Random Forest dilatih ulang.
+                </p>
+                <p className="font-mono text-mono-sm tabular-nums">
+                  Total Case Base: {retainBanner.total_cases} (+1) • Train Acc:{' '}
+                  {retainBanner.train_accuracy.toFixed(1)}% • OOB Acc:{' '}
+                  {retainBanner.oob_accuracy.toFixed(1)}%
+                </p>
               </div>
-              <button
-                type="button"
-                onClick={closeEdit}
-                className="btn-tactile cursor-pointer rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="h-4 w-4" />
-              </button>
             </div>
+            <Link to="/cases" className="font-label text-label-md underline shrink-0">
+              Lihat di Case Base
+            </Link>
+          </div>
+        )}
 
-            <form onSubmit={handleSaveEdit} className="flex flex-1 flex-col overflow-hidden">
-              <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
-                <SegmentedControl
-                  label="Diagnosis Akhir (Verifikasi Klinis)"
-                  value={editForm.Diagnosis}
-                  onChange={(v) => setEditForm({ ...editForm, Diagnosis: v })}
-                  dangerValues={['Yes']}
-                  options={[
-                    { value: 'Yes', label: 'Yes (Sakit Paru)' },
-                    { value: 'No', label: 'No (Sehat)' },
-                  ]}
-                />
+        {/* Filter & Search Bar */}
+        <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex flex-col sm:flex-row sm:items-center justify-between gap-gutter-md">
+          <div
+            className="inline-flex rounded bg-light-surface-container p-1 border border-light-outline-variant self-start"
+            role="group"
+            aria-label="Filter status Revise"
+          >
+            {(
+              [
+                { key: 'all', label: 'Semua' },
+                { key: 'Revise', label: 'Pending / Revise' },
+                { key: 'Retained', label: 'Retained' },
+              ] as const
+            ).map((f) => {
+              const active = statusFilter === f.key;
+              return (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => setStatusFilter(f.key)}
+                  className={`px-3 py-1.5 rounded font-label text-label-sm border ${
+                    active
+                      ? 'bg-light-surface-container-lowest text-light-primary border-light-outline-variant'
+                      : 'text-light-on-surface-variant border-transparent'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              );
+            })}
+          </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <SegmentedControl
-                    label="Gender"
-                    value={editForm.Gender}
-                    onChange={(v) => setEditForm({ ...editForm, Gender: v })}
-                    options={[
-                      { value: 'M', label: 'M' },
-                      { value: 'F', label: 'F' },
-                    ]}
-                  />
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-xs font-semibold text-slate-600">Usia (Tahun)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={120}
-                      required
-                      value={editForm.Age}
-                      onChange={(e) => setEditForm({ ...editForm, Age: Number(e.target.value) })}
-                      className="tabular-nums rounded-lg border border-slate-200 px-3 py-1.5 text-sm focus:border-teal-600 focus:outline-none"
-                    />
-                  </div>
-                </div>
+          <div className="relative w-full sm:w-72">
+            <span
+              className="material-symbols-outlined absolute left-3 top-2.5 text-light-outline text-body-lg pointer-events-none"
+              aria-hidden="true"
+            >
+              search
+            </span>
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Cari ID, gejala, atau PatientID..."
+              aria-label="Cari antrean Revise"
+              className="w-full rounded border border-light-outline-variant bg-light-surface-container-lowest pl-10 pr-3 py-2 font-body text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+            />
+          </div>
+        </section>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-xs font-semibold text-slate-600">SpO₂ (%)</label>
-                    <input
-                      type="number"
-                      min={50}
-                      max={100}
-                      step={0.1}
-                      required
-                      value={editForm.Oxygen_saturation}
-                      onChange={(e) =>
-                        setEditForm({ ...editForm, Oxygen_saturation: Number(e.target.value) })
-                      }
-                      className="tabular-nums rounded-lg border border-slate-200 px-3 py-1.5 text-sm focus:border-teal-600 focus:outline-none"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-xs font-semibold text-slate-600">Suhu (°C)</label>
-                    <input
-                      type="number"
-                      min={34}
-                      max={45}
-                      step={0.1}
-                      required
-                      value={editForm.Temperature}
-                      onChange={(e) =>
-                        setEditForm({ ...editForm, Temperature: Number(e.target.value) })
-                      }
-                      className="tabular-nums rounded-lg border border-slate-200 px-3 py-1.5 text-sm focus:border-teal-600 focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                <SegmentedControl
-                  label="Batuk (Cough)"
-                  value={editForm.Cough}
-                  onChange={(v) => setEditForm({ ...editForm, Cough: v })}
-                  options={[
-                    { value: 'None', label: 'None' },
-                    { value: 'Dry', label: 'Dry' },
-                    { value: 'Wet', label: 'Wet' },
-                    { value: 'Bloody', label: 'Bloody' },
-                  ]}
-                />
-
-                <SegmentedControl
-                  label="Demam (Fever)"
-                  value={editForm.Fever}
-                  onChange={(v) => setEditForm({ ...editForm, Fever: v })}
-                  options={[
-                    { value: 'None', label: 'None' },
-                    { value: 'Low', label: 'Low' },
-                    { value: 'Moderate', label: 'Moderate' },
-                    { value: 'High', label: 'High' },
-                  ]}
-                />
-
-                <SegmentedControl
-                  label="Sesak Napas"
-                  value={editForm.Shortness_of_breath}
-                  onChange={(v) => setEditForm({ ...editForm, Shortness_of_breath: v })}
-                  options={[
-                    { value: 'None', label: 'None' },
-                    { value: 'Mild', label: 'Mild' },
-                    { value: 'Moderate', label: 'Moderate' },
-                    { value: 'Severe', label: 'Severe' },
-                  ]}
-                />
-
-                <SegmentedControl
-                  label="Nyeri Dada"
-                  value={editForm.Chest_pain}
-                  onChange={(v) => setEditForm({ ...editForm, Chest_pain: v })}
-                  options={[
-                    { value: 'None', label: 'None' },
-                    { value: 'Mild', label: 'Mild' },
-                    { value: 'Moderate', label: 'Moderate' },
-                    { value: 'Severe', label: 'Severe' },
-                  ]}
-                />
-
-                <SegmentedControl
-                  label="Kelelahan (Fatigue)"
-                  value={editForm.Fatigue}
-                  onChange={(v) => setEditForm({ ...editForm, Fatigue: v })}
-                  options={[
-                    { value: 'None', label: 'None' },
-                    { value: 'Mild', label: 'Mild' },
-                    { value: 'Moderate', label: 'Moderate' },
-                    { value: 'Severe', label: 'Severe' },
-                  ]}
-                />
-
-                <div className="grid grid-cols-2 gap-3">
-                  <SegmentedControl
-                    label="Disorientasi"
-                    value={editForm.Confusion}
-                    onChange={(v) => setEditForm({ ...editForm, Confusion: v })}
-                    options={[
-                      { value: 'No', label: 'No' },
-                      { value: 'Yes', label: 'Yes' },
-                    ]}
-                  />
-                  <SegmentedControl
-                    label="Ronki (Crackles)"
-                    value={editForm.Crackles}
-                    onChange={(v) => setEditForm({ ...editForm, Crackles: v })}
-                    options={[
-                      { value: 'No', label: 'No' },
-                      { value: 'Yes', label: 'Yes' },
-                    ]}
-                  />
-                </div>
-
-                <SegmentedControl
-                  label="Warna Dahak"
-                  value={editForm.Sputum_color}
-                  onChange={(v) => setEditForm({ ...editForm, Sputum_color: v })}
-                  options={[
-                    { value: 'Clear', label: 'Clear' },
-                    { value: 'Yellow', label: 'Yellow' },
-                    { value: 'Green', label: 'Green' },
-                    { value: 'Bloody', label: 'Bloody' },
-                  ]}
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
+        {/* Revise Queue Table */}
+        <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg overflow-hidden">
+          {loading ? (
+            <div className="p-gutter-xl text-center font-body text-body-md text-light-on-surface-variant">
+              Memuat antrean Revise...
+            </div>
+          ) : filteredItems.length === 0 ? (
+            <div className="p-gutter-xl text-center flex flex-col items-center gap-gutter-sm">
+              <span
+                className="material-symbols-outlined text-headline-lg text-light-outline"
+                aria-hidden="true"
+              >
+                inbox
+              </span>
+              <p className="font-headline text-headline-sm text-light-on-surface">
+                Tidak ada kasus yang cocok
+              </p>
+              <p className="font-body text-body-sm text-light-on-surface-variant">
+                {items.length === 0
+                  ? 'Belum ada kasus di antrean Revise. Jalankan diagnosis di Workbench terlebih dahulu.'
+                  : 'Ubah filter status atau kata kunci pencarian Anda.'}
+              </p>
+              {items.length > 0 && (
                 <button
                   type="button"
-                  onClick={closeEdit}
-                  className="btn-tactile cursor-pointer rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  onClick={() => {
+                    setStatusFilter('all');
+                    setSearchQuery('');
+                  }}
+                  className="mt-2 px-4 py-2 rounded bg-light-surface-container-low border border-light-outline-variant font-label text-label-md text-light-on-surface hover:bg-light-surface-container"
                 >
-                  Batal
+                  Reset Filter
                 </button>
-                <button
-                  type="submit"
-                  disabled={savingEdit}
-                  className="btn-tactile inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
-                >
-                  {savingEdit && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  <span>Simpan Perubahan</span>
-                </button>
-              </div>
-            </form>
-          </aside>
+              )}
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-light-surface-container-low border-b border-light-outline-variant">
+                  <tr>
+                    <th
+                      scope="col"
+                      className="px-gutter-md py-3 font-label text-label-sm text-light-on-surface-variant"
+                    >
+                      ID &amp; Waktu
+                    </th>
+                    <th
+                      scope="col"
+                      className="px-gutter-md py-3 font-label text-label-sm text-light-on-surface-variant"
+                    >
+                      Profil Pasien
+                    </th>
+                    <th
+                      scope="col"
+                      className="px-gutter-md py-3 font-label text-label-sm text-light-on-surface-variant"
+                    >
+                      Diagnosis &amp; Keyakinan
+                    </th>
+                    <th
+                      scope="col"
+                      className="px-gutter-md py-3 font-label text-label-sm text-light-on-surface-variant"
+                    >
+                      Status
+                    </th>
+                    <th
+                      scope="col"
+                      className="px-gutter-md py-3 font-label text-label-sm text-light-on-surface-variant text-right"
+                    >
+                      Aksi Klinis
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant">
+                  {filteredItems.map((item) => {
+                    const isRetained = item.status === 'Retained';
+                    const isRetainingThis = retainingId === item.id;
+                    return (
+                      <tr
+                        key={item.id}
+                        className="hover:bg-light-surface-container-low transition-colors duration-state-change"
+                      >
+                        <td className="px-gutter-md py-3">
+                          <div className="font-mono text-mono-md text-light-on-surface font-semibold">
+                            {item.id}
+                          </div>
+                          <div className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                            {item.created_at}
+                          </div>
+                        </td>
+                        <td className="px-gutter-md py-3">
+                          <div className="font-body text-body-md text-light-on-surface">
+                            {item.Gender === 'F' ? 'Perempuan' : 'Laki-laki'}, {item.Age} th
+                          </div>
+                          <div className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                            SpO₂ {item.Oxygen_saturation}% • {item.Temperature.toFixed(1)} °C •
+                            Ronki: {item.Crackles}
+                          </div>
+                        </td>
+                        <td className="px-gutter-md py-3">
+                          <div className="flex items-center gap-2">
+                            {item.Diagnosis === 'Yes' ? (
+                              <span className="px-2 py-0.5 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-sm">
+                                Sakit Paru (Yes)
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">
+                                Tidak Sakit (No)
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-mono text-mono-sm text-light-on-surface-variant mt-1 tabular-nums">
+                            Keyakinan: {item.confidence_pct.toFixed(1)}%
+                          </div>
+                        </td>
+                        <td className="px-gutter-md py-3">
+                          {isRetained ? (
+                            <span className="px-2 py-0.5 rounded-full bg-success-container text-on-success-container font-mono text-mono-sm">
+                              Retained • {item.retained_patient_id}
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full bg-warning-container text-on-warning-container font-mono text-mono-sm">
+                              Pending Revise
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-gutter-md py-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isRetained}
+                              onClick={() => openEditDrawer(item)}
+                              className="px-2.5 py-1.5 rounded bg-light-surface-container-low border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:bg-light-surface-container disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
+                            >
+                              Sunting
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isRetained || isRetainingThis}
+                              onClick={() => void handleRetain(item.id)}
+                              className="px-2.5 py-1.5 rounded bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container disabled:bg-light-surface-container disabled:text-light-on-surface-variant disabled:border disabled:border-light-outline-variant disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
+                            >
+                              {isRetained
+                                ? 'Retained'
+                                : isRetainingThis
+                                  ? 'Melatih...'
+                                  : 'Retain & Latih'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isRetained}
+                              onClick={() => setDeletingId(item.id)}
+                              aria-label={`Hapus kasus ${item.id}`}
+                              className="p-1.5 rounded text-light-error hover:bg-light-error-container disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-error"
+                            >
+                              <span className="material-symbols-outlined text-body-lg" aria-hidden="true">
+                                delete
+                              </span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </main>
+
+      {/* Slide-Over Edit / Clinician Override Drawer */}
+      {editingItem && (
+        <div
+          onClick={() => setEditingItem(null)}
+          className="fixed inset-0 z-50 bg-light-scrim/40"
+          aria-hidden="true"
+        />
+      )}
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="drawer-title"
+        className={`fixed inset-y-0 right-0 z-50 w-full max-w-md bg-light-surface-container-lowest border-l border-light-outline-variant shadow-xl transform transition-transform duration-220 ease-surface-enter flex flex-col overscroll-contain ${
+          editingItem ? 'translate-x-0' : 'translate-x-full'
+        }`}
+      >
+        <div className="px-gutter-lg py-4 border-b border-light-outline-variant flex items-center justify-between">
+          <div>
+            <h2 id="drawer-title" className="font-headline text-headline-sm text-light-on-surface">
+              Sunting &amp; Override Diagnosis
+            </h2>
+            <p className="font-mono text-mono-sm text-light-on-surface-variant">
+              {editingItem ? `ID Antrean: ${editingItem.id}` : ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setEditingItem(null)}
+            aria-label="Tutup panel sunting"
+            className="w-9 h-9 rounded flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
+          >
+            <span className="material-symbols-outlined" aria-hidden="true">
+              close
+            </span>
+          </button>
+        </div>
+
+        <form onSubmit={handleEditSubmit} className="flex-1 overflow-y-auto p-gutter-lg flex flex-col gap-gutter-md">
+          <div className="flex flex-col gap-1">
+            <label htmlFor="edit-diagnosis" className="font-label text-label-md text-light-on-surface">
+              Override Diagnosis Klinisi
+            </label>
+            <select
+              id="edit-diagnosis"
+              value={editDiagnosis}
+              onChange={(e) => setEditDiagnosis(e.target.value as YesNo)}
+              className="w-full rounded border border-light-outline-variant bg-light-surface-container-lowest px-3 py-2 font-body text-body-md text-light-on-surface focus:border-light-primary focus:ring-2 focus:ring-light-primary/20"
+            >
+              <option value="Yes">Yes — Sakit Paru (Pneumonia)</option>
+              <option value="No">No — Tidak Sakit Paru</option>
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-gutter-sm">
+            <label className="flex flex-col gap-1">
+              <span className="font-label text-label-sm text-light-on-surface">Usia (Tahun)</span>
+              <input
+                type="number"
+                min={0}
+                max={120}
+                value={Number.isNaN(editAge) ? '' : editAge}
+                onChange={(e) => setEditAge(parseInt(e.target.value, 10))}
+                className="w-full rounded border border-light-outline-variant px-3 py-2 font-mono text-mono-md tabular-nums"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="font-label text-label-sm text-light-on-surface">SpO₂ (%)</span>
+              <input
+                type="number"
+                min={50}
+                max={100}
+                value={Number.isNaN(editSpo2) ? '' : editSpo2}
+                onChange={(e) => setEditSpo2(parseInt(e.target.value, 10))}
+                className="w-full rounded border border-light-outline-variant px-3 py-2 font-mono text-mono-md tabular-nums"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="font-label text-label-sm text-light-on-surface">Suhu (°C)</span>
+              <input
+                type="number"
+                step="0.1"
+                min={34}
+                max={45}
+                value={Number.isNaN(editTemp) ? '' : editTemp}
+                onChange={(e) => setEditTemp(parseFloat(e.target.value))}
+                className="w-full rounded border border-light-outline-variant px-3 py-2 font-mono text-mono-md tabular-nums"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="font-label text-label-sm text-light-on-surface">
+                Crackles (Ronki)
+              </span>
+              <select
+                value={editCrackles}
+                onChange={(e) => setEditCrackles(e.target.value as YesNo)}
+                className="w-full rounded border border-light-outline-variant px-3 py-2 font-body text-body-md"
+              >
+                <option value="Yes">Yes</option>
+                <option value="No">No</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="mt-auto pt-gutter-md border-t border-light-outline-variant flex items-center justify-end gap-gutter-sm">
+            <button
+              type="button"
+              onClick={() => setEditingItem(null)}
+              className="px-4 py-2 rounded bg-light-surface-container-low border border-light-outline-variant font-label text-label-md text-light-on-surface"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={savingEdit}
+              className="px-4 py-2 rounded bg-light-primary text-light-on-primary font-label text-label-md hover:bg-light-primary-container disabled:opacity-60"
+            >
+              {savingEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
+            </button>
+          </div>
+        </form>
+      </div>
+
+      {/* Safe Delete Confirmation Modal */}
+      {deletingId && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-light-scrim/40 overscroll-contain"
+        >
+          <div className="w-full max-w-sm bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-lg flex flex-col gap-gutter-md shadow-xl">
+            <div className="flex items-center gap-gutter-sm text-light-error">
+              <span className="material-symbols-outlined text-headline-md" aria-hidden="true">
+                delete_forever
+              </span>
+              <h2 id="delete-title" className="font-headline text-headline-sm text-light-on-surface">
+                Hapus Kasus dari Antrean?
+              </h2>
+            </div>
+            <p className="font-body text-body-md text-light-on-surface-variant">
+              Kasus {deletingId} akan dihapus secara permanen dari tabel Revise.
+            </p>
+            <div className="flex items-center justify-end gap-gutter-sm pt-2">
+              <button
+                type="button"
+                onClick={() => setDeletingId(null)}
+                className="px-4 py-2 rounded bg-light-surface-container-low border border-light-outline-variant font-label text-label-md text-light-on-surface"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void handleConfirmDelete()}
+                className="px-4 py-2 rounded bg-light-error text-light-on-error font-label text-label-md hover:opacity-90 disabled:opacity-60"
+              >
+                {deleting ? 'Menghapus...' : 'Ya, Hapus Kasus'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
-    </div>
+    </>
   );
-};
+}
 
