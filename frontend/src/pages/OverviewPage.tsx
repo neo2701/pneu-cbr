@@ -87,7 +87,7 @@ export function OverviewPage() {
       <section aria-labelledby="pipeline-heading" className="flex flex-col gap-gutter-sm">
         <div className="flex items-center justify-between">
           <h2 id="pipeline-heading" className="font-headline text-headline-sm text-light-on-surface">
-            Alur Kerja CBR 4R
+            Alur CBR 4R
           </h2>
           <span className="font-mono text-mono-sm text-light-on-surface-variant">
             Retrieve → Reuse → Revise → Retain
@@ -95,10 +95,7 @@ export function OverviewPage() {
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-gutter-md items-stretch">
           {/* 1. Retrieve */}
-          <Link
-            to="/diagnosis"
-            className="h-full bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex flex-col justify-between gap-gutter-sm transition-colors duration-state-change hover:border-light-primary hover:bg-light-surface-container-low focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
-          >
+          <article className="h-full bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex flex-col justify-start gap-gutter-sm">
             <div className="flex items-center justify-between">
               <span className="px-2 py-0.5 rounded bg-light-surface-container text-light-primary font-mono text-mono-sm">
                 1. RETRIEVE
@@ -115,19 +112,10 @@ export function OverviewPage() {
                 Hitung Global Similarity berbobot Gini &amp; RF Proximity terhadap {totalCases} kasus.
               </p>
             </div>
-            <span className="font-label text-label-sm text-light-primary inline-flex items-center gap-1">
-              Buka Workbench{' '}
-              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-                arrow_forward
-              </span>
-            </span>
-          </Link>
+          </article>
 
           {/* 2. Reuse */}
-          <Link
-            to="/diagnosis#reuse"
-            className="h-full bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex flex-col justify-between gap-gutter-sm transition-colors duration-state-change hover:border-light-primary hover:bg-light-surface-container-low focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
-          >
+          <article className="h-full bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex flex-col justify-start gap-gutter-sm">
             <div className="flex items-center justify-between">
               <span className="px-2 py-0.5 rounded bg-light-surface-container text-light-primary font-mono text-mono-sm">
                 2. REUSE
@@ -144,13 +132,7 @@ export function OverviewPage() {
                 Klasifikasi mayoritas &amp; inspeksi jalur keputusan Gini per daun.
               </p>
             </div>
-            <span className="font-label text-label-sm text-light-primary inline-flex items-center gap-1">
-              Lihat Pohon CART{' '}
-              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-                arrow_forward
-              </span>
-            </span>
-          </Link>
+          </article>
 
           {/* 3. Revise */}
           <Link
@@ -203,7 +185,7 @@ export function OverviewPage() {
               </p>
             </div>
             <span className="font-label text-label-sm text-light-primary inline-flex items-center gap-1">
-              Jelajahi {totalCases} Kasus{' '}
+              Jelajahi Basis Kasus{' '}
               <span className="material-symbols-outlined text-body-md" aria-hidden="true">
                 arrow_forward
               </span>
@@ -325,11 +307,10 @@ export function OverviewPage() {
                     key={type}
                     type="button"
                     onClick={() => setFilterType(type)}
-                    className={`px-2.5 py-1 rounded font-label text-label-sm border ${
-                      active
-                        ? 'bg-light-surface-container-lowest text-light-primary border-light-outline-variant'
-                        : 'text-light-on-surface-variant border-transparent'
-                    }`}
+                    className={`px-2.5 py-1 rounded font-label text-label-sm border ${active
+                      ? 'bg-light-surface-container-lowest text-light-primary border-light-outline-variant'
+                      : 'text-light-on-surface-variant border-transparent'
+                      }`}
                   >
                     {type === 'all' ? 'Semua' : type}
                   </button>

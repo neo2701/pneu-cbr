@@ -10,8 +10,6 @@ export function CasesPage() {
 
   const [search, setSearch] = useState('');
   const [diagFilter, setDiagFilter] = useState<'all' | 'Yes' | 'No'>('all');
-  const [genderFilter, setGenderFilter] = useState<'all' | 'F' | 'M'>('all');
-  const [cracklesFilter, setCracklesFilter] = useState<'all' | 'Yes' | 'No'>('all');
 
   const [pageSize, setPageSize] = useState(25);
   const [pageIndex, setPageIndex] = useState(0);
@@ -68,15 +66,13 @@ export function CasesPage() {
         c.Cough.toLowerCase().includes(q) ||
         c.Sputum_color.toLowerCase().includes(q);
       const mD = diagFilter === 'all' || c.Diagnosis === diagFilter;
-      const mG = genderFilter === 'all' || c.Gender === genderFilter;
-      const mC = cracklesFilter === 'all' || c.Crackles === cracklesFilter;
-      return mQ && mD && mG && mC;
+      return mQ && mD;
     });
-  }, [cases, search, diagFilter, genderFilter, cracklesFilter]);
+  }, [cases, search, diagFilter]);
 
   useEffect(() => {
     setPageIndex(0);
-  }, [search, diagFilter, genderFilter, cracklesFilter, pageSize]);
+  }, [search, diagFilter, pageSize]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePageIndex = Math.min(pageIndex, totalPages - 1);
@@ -164,8 +160,8 @@ export function CasesPage() {
           </div>
         )}
 
-        {/* Search & Multi-Filter Toolbar */}
-        <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-gutter-sm">
+        {/* Search & Filter Toolbar */}
+        <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm">
           <div className="relative">
             <span
               className="material-symbols-outlined absolute left-3 top-2.5 text-light-outline text-body-lg pointer-events-none"
@@ -192,26 +188,6 @@ export function CasesPage() {
             <option value="Yes">Sakit Paru (Yes)</option>
             <option value="No">Tidak Sakit (No)</option>
           </select>
-          <select
-            value={genderFilter}
-            onChange={(e) => setGenderFilter(e.target.value as 'all' | 'F' | 'M')}
-            aria-label="Filter Jenis Kelamin"
-            className="rounded border border-light-outline-variant bg-light-surface-container-lowest px-3 py-2 font-body text-body-md text-light-on-surface focus:border-light-primary"
-          >
-            <option value="all">Semua Jenis Kelamin</option>
-            <option value="F">Perempuan (F)</option>
-            <option value="M">Laki-laki (M)</option>
-          </select>
-          <select
-            value={cracklesFilter}
-            onChange={(e) => setCracklesFilter(e.target.value as 'all' | 'Yes' | 'No')}
-            aria-label="Filter Crackles"
-            className="rounded border border-light-outline-variant bg-light-surface-container-lowest px-3 py-2 font-body text-body-md text-light-on-surface focus:border-light-primary"
-          >
-            <option value="all">Semua Status Ronki</option>
-            <option value="Yes">Ada Ronki (Yes)</option>
-            <option value="No">Tanpa Ronki (No)</option>
-          </select>
         </section>
 
         {/* Cases Table */}
@@ -236,8 +212,6 @@ export function CasesPage() {
                 onClick={() => {
                   setSearch('');
                   setDiagFilter('all');
-                  setGenderFilter('all');
-                  setCracklesFilter('all');
                 }}
                 className="mt-1 px-4 py-2 rounded bg-light-surface-container-low border border-light-outline-variant font-label text-label-md text-light-on-surface hover:bg-light-surface-container"
               >
