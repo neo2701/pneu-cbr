@@ -24,12 +24,15 @@ from app.cbr_rf import RandomForestCBR
 from app.preprocessing import FEATURE_NAMES
 from app.storage import (
     CaseBaseFullError,
+    CaseBaseMinRowsError,
     RetainedCaseImmutableError,
     add_revise_case,
+    delete_case_base_entry,
     delete_revise_case,
     load_case_base,
     load_revise_cases,
     retain_revise_case,
+    update_case_base_entry,
     update_revise_case,
 )
 
@@ -207,29 +210,41 @@ def list_revise(_user: dict[str, str] = Depends(require_user)) -> dict[str, Any]
 def edit_revise(
     case_id: str,
     payload: ReviseUpdate,
+    background_tasks: BackgroundTasks,
     _user: dict[str, str] = Depends(require_user),
 ) -> dict[str, Any]:
-    try:
-        updated = update_revise_case(case_id, payload.model_dump())
-    except RetainedCaseImmutableError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    updated = update_revise_case(case_id, payload.model_dump())
     if updated is None:
         raise HTTPException(status_code=404, detail="Kasus tidak ditemukan di Tabel Revise.")
-    return {"item": updated, "message": "Kasus di Tabel Revise berhasil diperbarui."}
+    if updated.get("status") == "Retained":
+        background_tasks.add_task(_retrain_model)
+        return {
+            "item": updated,
+            "retrained": True,
+            "message": "Kasus Retained berhasil diperbarui & disinkronkan ke Basis Kasus. Random Forest dijadwalkan untuk dilatih ulang.",
+        }
+    return {"item": updated, "retrained": False, "message": "Kasus di Tabel Revise berhasil diperbarui."}
 
 
 @app.delete("/api/revise/{case_id}")
 def remove_revise(
     case_id: str,
+    background_tasks: BackgroundTasks,
     _user: dict[str, str] = Depends(require_user),
 ) -> dict[str, Any]:
     try:
-        deleted = delete_revise_case(case_id)
-    except RetainedCaseImmutableError as exc:
+        deleted, case_base_modified = delete_revise_case(case_id)
+    except CaseBaseMinRowsError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not deleted:
         raise HTTPException(status_code=404, detail="Kasus tidak ditemukan di Tabel Revise.")
-    return {"message": "Kasus berhasil dihapus dari Tabel Revise."}
+    if case_base_modified:
+        background_tasks.add_task(_retrain_model)
+        return {
+            "retrained": True,
+            "message": "Kasus berhasil dihapus dari Tabel Revise dan Basis Kasus. Random Forest dijadwalkan untuk dilatih ulang.",
+        }
+    return {"retrained": False, "message": "Kasus berhasil dihapus dari Tabel Revise."}
 
 
 @app.post("/api/revise/{case_id}/retain")
@@ -280,4 +295,41 @@ def list_cases(
     return {
         "total": total,
         "items": sliced,
+    }
+
+
+@app.put("/api/cases/{patient_id}")
+def edit_case_base(
+    patient_id: str,
+    payload: ReviseUpdate,
+    background_tasks: BackgroundTasks,
+    _user: dict[str, str] = Depends(require_user),
+) -> dict[str, Any]:
+    updated = update_case_base_entry(patient_id, payload.model_dump())
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Kasus tidak ditemukan di Basis Kasus.")
+    background_tasks.add_task(_retrain_model)
+    return {
+        "item": updated,
+        "message": f"Kasus {patient_id} di Basis Kasus diperbarui & Random Forest dijadwalkan untuk dilatih ulang.",
+    }
+
+
+@app.delete("/api/cases/{patient_id}")
+def remove_case_base(
+    patient_id: str,
+    background_tasks: BackgroundTasks,
+    _user: dict[str, str] = Depends(require_user),
+) -> dict[str, Any]:
+    try:
+        deleted = delete_case_base_entry(patient_id)
+    except CaseBaseMinRowsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Kasus tidak ditemukan di Basis Kasus.")
+    background_tasks.add_task(_retrain_model)
+    cases = load_case_base()
+    return {
+        "total_cases": len(cases),
+        "message": f"Kasus {patient_id} berhasil dihapus dari Basis Kasus (Total: {len(cases)} baris) & Random Forest dijadwalkan untuk dilatih ulang.",
     }

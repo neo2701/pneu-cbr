@@ -6,6 +6,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import tempfile
 import threading
 import uuid
@@ -20,6 +21,7 @@ CASE_BASE_PATH = DATA_DIR / "case_base.json"
 REVISE_PATH = DATA_DIR / "revise_cases.json"
 LOCK_PATH = DATA_DIR / ".storage.lock"
 MAX_CASE_BASE_ROWS = 10000
+MIN_CASE_BASE_ROWS = 10
 
 _STORAGE_LOCK = threading.RLock()
 _LOCK_DEPTH = 0
@@ -27,11 +29,15 @@ _LOCK_FILE: Any = None
 
 
 class RetainedCaseImmutableError(Exception):
-    """Raised when attempting to modify, delete, or re-retain a Retained case."""
+    """Raised when attempting an invalid transition on a Retained case (e.g., duplicate retain)."""
 
 
 class CaseBaseFullError(Exception):
     """Raised when Case Base reaches MAX_CASE_BASE_ROWS."""
+
+
+class CaseBaseMinRowsError(Exception):
+    """Raised when deleting from Case Base would leave fewer than MIN_CASE_BASE_ROWS."""
 
 
 @contextlib.contextmanager
@@ -74,6 +80,31 @@ def _atomic_write_text(path: Path, content: str) -> None:
         if os.path.exists(tmp_name):
             os.unlink(tmp_name)
         raise
+
+
+def _apply_case_fields(target: dict[str, Any], payload: dict[str, Any]) -> None:
+    """Apply validated clinical features and Diagnosis onto a case dict."""
+    for feat in FEATURE_NAMES:
+        if feat in payload:
+            target[feat] = payload[feat]
+    if "Diagnosis" in payload:
+        target["Diagnosis"] = payload["Diagnosis"]
+
+
+def _next_patient_id(cases: list[dict[str, Any]]) -> str:
+    """Generate a collision-free NEWxxxx PatientID even after Case Base deletions."""
+    existing_ids = {str(c.get("PatientID", "")) for c in cases}
+    max_num = len(cases)
+    for pid in existing_ids:
+        match = re.fullmatch(r"NEW(\d+)", pid)
+        if match:
+            max_num = max(max_num, int(match.group(1)))
+    next_num = max_num + 1
+    candidate = f"NEW{next_num:04d}"
+    while candidate in existing_ids:
+        next_num += 1
+        candidate = f"NEW{next_num:04d}"
+    return candidate
 
 
 def ensure_data_files() -> None:
@@ -140,39 +171,55 @@ def add_revise_case(
 
 
 def update_revise_case(case_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-    """Update attributes or Diagnosis of a non-Retained case in the Revise table."""
+    """Update attributes or Diagnosis in Revise; if Retained, sync to Case Base."""
     with _storage_guard():
         items = load_revise_cases()
         for item in items:
             if item["id"] == case_id:
-                if item.get("status") == "Retained":
-                    raise RetainedCaseImmutableError(
-                        "Kasus yang sudah di-Retain tidak dapat disunting."
-                    )
-                for feat in FEATURE_NAMES:
-                    if feat in payload:
-                        item[feat] = payload[feat]
-                if "Diagnosis" in payload:
-                    item["Diagnosis"] = payload["Diagnosis"]
+                _apply_case_fields(item, payload)
+                retained_pid = item.get("retained_patient_id")
+                if item.get("status") == "Retained" and retained_pid:
+                    cases = load_case_base()
+                    case_updated = False
+                    for c in cases:
+                        if c.get("PatientID") == retained_pid:
+                            _apply_case_fields(c, payload)
+                            case_updated = True
+                            break
+                    if case_updated:
+                        save_case_base(cases)
                 save_revise_cases(items)
                 return item
         return None
 
 
-def delete_revise_case(case_id: str) -> bool:
-    """Delete a non-Retained case from the Revise table."""
+def delete_revise_case(case_id: str) -> tuple[bool, bool]:
+    """Delete a case from Revise; if Retained, also delete its row from Case Base.
+
+    Returns (found_and_deleted, case_base_modified).
+    """
     with _storage_guard():
         items = load_revise_cases()
         target = next((item for item in items if item["id"] == case_id), None)
         if target is None:
-            return False
-        if target.get("status") == "Retained":
-            raise RetainedCaseImmutableError(
-                "Kasus yang sudah di-Retain tidak dapat dihapus dari antrean."
-            )
+            return False, False
+
+        case_base_modified = False
+        retained_pid = target.get("retained_patient_id")
+        if target.get("status") == "Retained" and retained_pid:
+            cases = load_case_base()
+            filtered_cases = [c for c in cases if c.get("PatientID") != retained_pid]
+            if len(filtered_cases) != len(cases):
+                if len(filtered_cases) < MIN_CASE_BASE_ROWS:
+                    raise CaseBaseMinRowsError(
+                        f"Basis Kasus minimal harus memiliki {MIN_CASE_BASE_ROWS} baris."
+                    )
+                save_case_base(filtered_cases)
+                case_base_modified = True
+
         filtered = [item for item in items if item["id"] != case_id]
         save_revise_cases(filtered)
-        return True
+        return True, case_base_modified
 
 
 def retain_revise_case(case_id: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
@@ -193,8 +240,7 @@ def retain_revise_case(case_id: str) -> tuple[dict[str, Any], dict[str, Any]] | 
                 f"Kapasitas maksimum Basis Kasus ({MAX_CASE_BASE_ROWS} baris) tercapai."
             )
 
-        next_num = len(cases) + 1
-        patient_id = target.get("retained_patient_id") or f"NEW{next_num:04d}"
+        patient_id = _next_patient_id(cases)
 
         new_case: dict[str, Any] = {"PatientID": patient_id}
         for feat in FEATURE_NAMES:
@@ -208,3 +254,57 @@ def retain_revise_case(case_id: str) -> tuple[dict[str, Any], dict[str, Any]] | 
         save_revise_cases(items)
 
         return target, new_case
+
+
+def update_case_base_entry(patient_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Update a Case Base row (original or retained) and sync linked Revise entry if present."""
+    with _storage_guard():
+        cases = load_case_base()
+        updated_case: dict[str, Any] | None = None
+        for c in cases:
+            if c.get("PatientID") == patient_id:
+                _apply_case_fields(c, payload)
+                updated_case = c
+                break
+        if updated_case is None:
+            return None
+
+        save_case_base(cases)
+
+        items = load_revise_cases()
+        revise_changed = False
+        for item in items:
+            if item.get("retained_patient_id") == patient_id:
+                _apply_case_fields(item, payload)
+                revise_changed = True
+        if revise_changed:
+            save_revise_cases(items)
+
+        return updated_case
+
+
+def delete_case_base_entry(patient_id: str) -> bool:
+    """Delete a row from Case Base and revert any linked Revise entry back to Revise."""
+    with _storage_guard():
+        cases = load_case_base()
+        filtered = [c for c in cases if c.get("PatientID") != patient_id]
+        if len(filtered) == len(cases):
+            return False
+        if len(filtered) < MIN_CASE_BASE_ROWS:
+            raise CaseBaseMinRowsError(
+                f"Basis Kasus minimal harus memiliki {MIN_CASE_BASE_ROWS} baris."
+            )
+
+        save_case_base(filtered)
+
+        items = load_revise_cases()
+        revise_changed = False
+        for item in items:
+            if item.get("retained_patient_id") == patient_id:
+                item["status"] = "Revise"
+                item["retained_patient_id"] = None
+                revise_changed = True
+        if revise_changed:
+            save_revise_cases(items)
+
+        return True

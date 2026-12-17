@@ -6,29 +6,45 @@ import {
   retainReviseCase,
   updateReviseCase,
 } from '../api/client';
+import { CaseEditFormFields, type EditableCaseFields } from '../components/CaseEditFormFields';
 import { useAppContext } from '../context/AppContext';
-import type { RetainResponse, ReviseItem, YesNo } from '../types/cbr';
+import type { RetainResponse, ReviseItem } from '../types/cbr';
+
+function toEditable(item: ReviseItem): EditableCaseFields {
+  return {
+    Gender: item.Gender,
+    Age: item.Age,
+    Cough: item.Cough,
+    Fever: item.Fever,
+    Shortness_of_breath: item.Shortness_of_breath,
+    Chest_pain: item.Chest_pain,
+    Fatigue: item.Fatigue,
+    Confusion: item.Confusion,
+    Oxygen_saturation: item.Oxygen_saturation,
+    Crackles: item.Crackles,
+    Sputum_color: item.Sputum_color,
+    Temperature: item.Temperature,
+    Diagnosis: item.Diagnosis,
+  };
+}
 
 export function RevisePage() {
   const { refreshGlobalState } = useAppContext();
   const [items, setItems] = useState<ReviseItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const [statusFilter, setStatusFilter] = useState<'all' | 'Revise' | 'Retained'>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
   // Edit Drawer state
   const [editingItem, setEditingItem] = useState<ReviseItem | null>(null);
-  const [editDiagnosis, setEditDiagnosis] = useState<YesNo>('Yes');
-  const [editAge, setEditAge] = useState<number>(0);
-  const [editSpo2, setEditSpo2] = useState<number>(95);
-  const [editTemp, setEditTemp] = useState<number>(37.0);
-  const [editCrackles, setEditCrackles] = useState<YesNo>('No');
+  const [editForm, setEditForm] = useState<EditableCaseFields | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
   // Delete Modal state
-  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deletingItem, setDeletingItem] = useState<ReviseItem | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   // Retain Banner state
@@ -53,13 +69,16 @@ export function RevisePage() {
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
-        if (editingItem) setEditingItem(null);
-        if (deletingId) setDeletingId(null);
+        if (editingItem) {
+          setEditingItem(null);
+          setEditForm(null);
+        }
+        if (deletingItem) setDeletingItem(null);
       }
     }
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [editingItem, deletingId]);
+  }, [editingItem, deletingItem]);
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -77,37 +96,33 @@ export function RevisePage() {
 
   function openEditDrawer(item: ReviseItem) {
     setEditingItem(item);
-    setEditDiagnosis(item.Diagnosis);
-    setEditAge(item.Age);
-    setEditSpo2(item.Oxygen_saturation);
-    setEditTemp(item.Temperature);
-    setEditCrackles(item.Crackles);
+    setEditForm(toEditable(item));
   }
 
   async function handleEditSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!editingItem) return;
+    if (!editingItem || !editForm) return;
     setSavingEdit(true);
     setErrorMsg(null);
     try {
-      const payload = {
-        Gender: editingItem.Gender,
-        Age: Number.isNaN(editAge) ? editingItem.Age : editAge,
-        Cough: editingItem.Cough,
-        Fever: editingItem.Fever,
-        Shortness_of_breath: editingItem.Shortness_of_breath,
-        Chest_pain: editingItem.Chest_pain,
-        Fatigue: editingItem.Fatigue,
-        Confusion: editingItem.Confusion,
-        Oxygen_saturation: Number.isNaN(editSpo2) ? editingItem.Oxygen_saturation : editSpo2,
-        Crackles: editCrackles,
-        Sputum_color: editingItem.Sputum_color,
-        Temperature: Number.isNaN(editTemp) ? editingItem.Temperature : editTemp,
-        Diagnosis: editDiagnosis,
+      const payload: EditableCaseFields = {
+        ...editForm,
+        Age: Number.isNaN(editForm.Age) ? editingItem.Age : editForm.Age,
+        Oxygen_saturation: Number.isNaN(editForm.Oxygen_saturation)
+          ? editingItem.Oxygen_saturation
+          : editForm.Oxygen_saturation,
+        Temperature: Number.isNaN(editForm.Temperature)
+          ? editingItem.Temperature
+          : editForm.Temperature,
       };
       const res = await updateReviseCase(editingItem.id, payload);
       setItems((prev) => prev.map((it) => (it.id === editingItem.id ? res.item : it)));
+      setStatusMessage(res.message);
       setEditingItem(null);
+      setEditForm(null);
+      if (res.retrained) {
+        await refreshGlobalState();
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal memperbarui kasus.');
     } finally {
@@ -116,16 +131,18 @@ export function RevisePage() {
   }
 
   async function handleConfirmDelete() {
-    if (!deletingId) return;
+    if (!deletingItem) return;
     setDeleting(true);
     setErrorMsg(null);
     try {
-      await deleteReviseCase(deletingId);
-      setItems((prev) => prev.filter((it) => it.id !== deletingId));
-      setDeletingId(null);
+      const res = await deleteReviseCase(deletingItem.id);
+      setItems((prev) => prev.filter((it) => it.id !== deletingItem.id));
+      setStatusMessage(res.message);
+      setDeletingItem(null);
       await refreshGlobalState();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus kasus.');
+      setDeletingItem(null);
     } finally {
       setDeleting(false);
     }
@@ -159,7 +176,8 @@ export function RevisePage() {
             </h1>
             <p className="font-body text-body-md text-light-on-surface-variant mt-1">
               Tinjau kasus hasil diagnosis, ubah label dokter jika perlu, lalu simpan ke Case Base
-              untuk melatih ulang Random Forest.
+              untuk melatih ulang Random Forest. Kasus yang sudah di-Retain tetap dapat disunting
+              atau dihapus.
             </p>
           </div>
         </section>
@@ -170,6 +188,30 @@ export function RevisePage() {
             className="rounded-lg bg-light-error-container text-light-on-error-container border border-light-error/30 p-gutter-md font-body text-body-md"
           >
             {errorMsg}
+          </div>
+        )}
+
+        {statusMessage && (
+          <div
+            aria-live="polite"
+            className="rounded-lg bg-success-container text-on-success-container border border-success/30 p-gutter-md flex items-center justify-between gap-gutter-md"
+          >
+            <div className="flex items-center gap-gutter-sm">
+              <span className="material-symbols-outlined text-headline-sm" aria-hidden="true">
+                check_circle
+              </span>
+              <p className="font-label text-label-md">{statusMessage}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setStatusMessage(null)}
+              aria-label="Tutup notifikasi"
+              className="w-8 h-8 rounded flex items-center justify-center hover:bg-black/5"
+            >
+              <span className="material-symbols-outlined text-body-lg" aria-hidden="true">
+                close
+              </span>
+            </button>
           </div>
         )}
 
@@ -380,11 +422,10 @@ export function RevisePage() {
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
-                              disabled={isRetained}
                               onClick={() => openEditDrawer(item)}
-                              className="px-2.5 py-1.5 rounded bg-light-surface-container-low border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:bg-light-surface-container disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
+                              className="px-2.5 py-1.5 rounded bg-light-surface-container-low border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:bg-light-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
                             >
-                              Sunting
+                              Edit
                             </button>
                             <button
                               type="button"
@@ -400,12 +441,14 @@ export function RevisePage() {
                             </button>
                             <button
                               type="button"
-                              disabled={isRetained}
-                              onClick={() => setDeletingId(item.id)}
+                              onClick={() => setDeletingItem(item)}
                               aria-label={`Hapus kasus ${item.id}`}
-                              className="p-1.5 rounded text-light-error hover:bg-light-error-container disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-error"
+                              className="p-1.5 rounded text-light-error hover:bg-light-error-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-error"
                             >
-                              <span className="material-symbols-outlined text-body-lg" aria-hidden="true">
+                              <span
+                                className="material-symbols-outlined text-body-lg"
+                                aria-hidden="true"
+                              >
                                 delete
                               </span>
                             </button>
@@ -424,7 +467,10 @@ export function RevisePage() {
       {/* Slide-Over Edit / Clinician Override Drawer */}
       {editingItem && (
         <div
-          onClick={() => setEditingItem(null)}
+          onClick={() => {
+            setEditingItem(null);
+            setEditForm(null);
+          }}
           className="fixed inset-0 z-50 bg-light-scrim/40"
           aria-hidden="true"
         />
@@ -440,15 +486,24 @@ export function RevisePage() {
         <div className="px-gutter-lg py-4 border-b border-light-outline-variant flex items-center justify-between">
           <div>
             <h2 id="drawer-title" className="font-headline text-headline-sm text-light-on-surface">
-              Sunting &amp; Override Diagnosis
+              Edit &amp; Override Diagnosis
             </h2>
             <p className="font-mono text-mono-sm text-light-on-surface-variant">
-              {editingItem ? `ID Antrean: ${editingItem.id}` : ''}
+              {editingItem
+                ? `ID Antrean: ${editingItem.id}${
+                    editingItem.retained_patient_id
+                      ? ` • ${editingItem.retained_patient_id}`
+                      : ''
+                  }`
+                : ''}
             </p>
           </div>
           <button
             type="button"
-            onClick={() => setEditingItem(null)}
+            onClick={() => {
+              setEditingItem(null);
+              setEditForm(null);
+            }}
             aria-label="Tutup panel sunting"
             className="w-9 h-9 rounded flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
           >
@@ -458,93 +513,46 @@ export function RevisePage() {
           </button>
         </div>
 
-        <form onSubmit={handleEditSubmit} className="flex-1 overflow-y-auto p-gutter-lg flex flex-col gap-gutter-md">
-          <div className="flex flex-col gap-1">
-            <label htmlFor="edit-diagnosis" className="font-label text-label-md text-light-on-surface">
-              Override Diagnosis Klinisi
-            </label>
-            <select
-              id="edit-diagnosis"
-              value={editDiagnosis}
-              onChange={(e) => setEditDiagnosis(e.target.value as YesNo)}
-              className="w-full rounded border border-light-outline-variant bg-light-surface-container-lowest px-3 py-2 font-body text-body-md text-light-on-surface focus:border-light-primary focus:ring-2 focus:ring-light-primary/20"
-            >
-              <option value="Yes">Yes — Sakit Paru (Pneumonia)</option>
-              <option value="No">No — Tidak Sakit Paru</option>
-            </select>
-          </div>
+        {editForm && (
+          <form
+            onSubmit={handleEditSubmit}
+            className="flex-1 overflow-y-auto p-gutter-lg flex flex-col gap-gutter-md"
+          >
+            <CaseEditFormFields
+              value={editForm}
+              onChange={setEditForm}
+              diagnosisLabel="Override Diagnosis Klinisi"
+            />
 
-          <div className="grid grid-cols-2 gap-gutter-sm">
-            <label className="flex flex-col gap-1">
-              <span className="font-label text-label-sm text-light-on-surface">Usia (Tahun)</span>
-              <input
-                type="number"
-                min={0}
-                max={120}
-                value={Number.isNaN(editAge) ? '' : editAge}
-                onChange={(e) => setEditAge(parseInt(e.target.value, 10))}
-                className="w-full rounded border border-light-outline-variant px-3 py-2 font-mono text-mono-md tabular-nums"
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="font-label text-label-sm text-light-on-surface">SpO₂ (%)</span>
-              <input
-                type="number"
-                min={50}
-                max={100}
-                value={Number.isNaN(editSpo2) ? '' : editSpo2}
-                onChange={(e) => setEditSpo2(parseInt(e.target.value, 10))}
-                className="w-full rounded border border-light-outline-variant px-3 py-2 font-mono text-mono-md tabular-nums"
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="font-label text-label-sm text-light-on-surface">Suhu (°C)</span>
-              <input
-                type="number"
-                step="0.1"
-                min={34}
-                max={45}
-                value={Number.isNaN(editTemp) ? '' : editTemp}
-                onChange={(e) => setEditTemp(parseFloat(e.target.value))}
-                className="w-full rounded border border-light-outline-variant px-3 py-2 font-mono text-mono-md tabular-nums"
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="font-label text-label-sm text-light-on-surface">
-                Crackles (Ronki)
-              </span>
-              <select
-                value={editCrackles}
-                onChange={(e) => setEditCrackles(e.target.value as YesNo)}
-                className="w-full rounded border border-light-outline-variant px-3 py-2 font-body text-body-md"
+            <div className="mt-auto pt-gutter-md border-t border-light-outline-variant flex items-center justify-end gap-gutter-sm">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingItem(null);
+                  setEditForm(null);
+                }}
+                className="px-4 py-2 rounded bg-light-surface-container-low border border-light-outline-variant font-label text-label-md text-light-on-surface"
               >
-                <option value="Yes">Yes</option>
-                <option value="No">No</option>
-              </select>
-            </label>
-          </div>
-
-          <div className="mt-auto pt-gutter-md border-t border-light-outline-variant flex items-center justify-end gap-gutter-sm">
-            <button
-              type="button"
-              onClick={() => setEditingItem(null)}
-              className="px-4 py-2 rounded bg-light-surface-container-low border border-light-outline-variant font-label text-label-md text-light-on-surface"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              disabled={savingEdit}
-              className="px-4 py-2 rounded bg-light-primary text-light-on-primary font-label text-label-md hover:bg-light-primary-container disabled:opacity-60"
-            >
-              {savingEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
-            </button>
-          </div>
-        </form>
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={savingEdit}
+                className="px-4 py-2 rounded bg-light-primary text-light-on-primary font-label text-label-md hover:bg-light-primary-container disabled:opacity-60"
+              >
+                {savingEdit
+                  ? 'Menyimpan...'
+                  : editingItem?.status === 'Retained'
+                    ? 'Simpan & Latih Ulang'
+                    : 'Simpan Perubahan'}
+              </button>
+            </div>
+          </form>
+        )}
       </div>
 
       {/* Safe Delete Confirmation Modal */}
-      {deletingId && (
+      {deletingItem && (
         <div
           role="dialog"
           aria-modal="true"
@@ -561,12 +569,17 @@ export function RevisePage() {
               </h2>
             </div>
             <p className="font-body text-body-md text-light-on-surface-variant">
-              Kasus {deletingId} akan dihapus secara permanen dari tabel Revise.
+              Kasus <span className="font-mono">{deletingItem.id}</span> akan dihapus secara
+              permanen dari tabel Revise
+              {deletingItem.status === 'Retained' && deletingItem.retained_patient_id
+                ? ` sekaligus menghapus ${deletingItem.retained_patient_id} dari Basis Kasus dan melatih ulang model`
+                : ''}
+              .
             </p>
             <div className="flex items-center justify-end gap-gutter-sm pt-2">
               <button
                 type="button"
-                onClick={() => setDeletingId(null)}
+                onClick={() => setDeletingItem(null)}
                 className="px-4 py-2 rounded bg-light-surface-container-low border border-light-outline-variant font-label text-label-md text-light-on-surface"
               >
                 Batal
@@ -586,4 +599,3 @@ export function RevisePage() {
     </>
   );
 }
-

@@ -78,17 +78,25 @@ export function fetchReviseCases(): Promise<{ items: ReviseItem[] }> {
 export function updateReviseCase(
   caseId: string,
   payload: CaseInput & { Diagnosis: YesNo },
-): Promise<{ item: ReviseItem; message: string }> {
-  return request<{ item: ReviseItem; message: string }>(`/api/revise/${encodeURIComponent(caseId)}`, {
-    method: 'PUT',
-    body: JSON.stringify(payload),
-  });
+): Promise<{ item: ReviseItem; retrained?: boolean; message: string }> {
+  return request<{ item: ReviseItem; retrained?: boolean; message: string }>(
+    `/api/revise/${encodeURIComponent(caseId)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
-export function deleteReviseCase(caseId: string): Promise<{ message: string }> {
-  return request<{ message: string }>(`/api/revise/${encodeURIComponent(caseId)}`, {
-    method: 'DELETE',
-  });
+export function deleteReviseCase(
+  caseId: string,
+): Promise<{ retrained?: boolean; message: string }> {
+  return request<{ retrained?: boolean; message: string }>(
+    `/api/revise/${encodeURIComponent(caseId)}`,
+    {
+      method: 'DELETE',
+    },
+  );
 }
 
 export function retainReviseCase(caseId: string): Promise<RetainResponse> {
@@ -99,4 +107,28 @@ export function retainReviseCase(caseId: string): Promise<RetainResponse> {
 
 export function fetchCases(limit = 500, offset = 0): Promise<CasesResponse> {
   return request<CasesResponse>(`/api/cases?limit=${limit}&offset=${offset}`);
+}
+
+export function updateCaseBase(
+  patientId: string,
+  payload: CaseInput & { Diagnosis: YesNo },
+): Promise<{ item: import('../types/cbr').CaseRecord; message: string }> {
+  return request<{ item: import('../types/cbr').CaseRecord; message: string }>(
+    `/api/cases/${encodeURIComponent(patientId)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteCaseBase(
+  patientId: string,
+): Promise<{ total_cases: number; message: string }> {
+  return request<{ total_cases: number; message: string }>(
+    `/api/cases/${encodeURIComponent(patientId)}`,
+    {
+      method: 'DELETE',
+    },
+  );
 }
